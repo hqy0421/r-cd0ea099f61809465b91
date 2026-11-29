@@ -1,0 +1,54 @@
+name = "Keep going: failures block dependents but not independent targets"
+
+[flags]
+
+knitfile = "Knitfile"
+ncpu = 1
+keepgoing = true
+
+# flaky.txt fails (fix.marker is missing): its direct dependent
+# (dependent.txt) and indirect dependent (dependent2.txt) must be skipped,
+# while the independent branch (ok.txt, ok2.txt) is still built. The partial
+# output of flaky.txt is removed and must not be cached as a success.
+[[builds]]
+
+args = ["unfix", "dependent2.txt", "ok2.txt"]
+output = """\
+rm -f fix.marker
+echo content > flaky.txt
+test -e fix.marker
+removing 'flaky.txt' due to failure
+skipping 'dependent.txt' due to failed prerequisite 'flaky.txt'
+skipping 'dependent2.txt' due to failed prerequisite 'dependent.txt'
+echo ok > ok.txt
+echo ok2 > ok2.txt
+"""
+error = "'flaky.txt': error during recipe: exit status 1\nnot built due to failed prerequisites: dependent.txt, dependent2.txt"
+notbuilt = ["flaky.txt", "dependent.txt", "dependent2.txt"]
+
+# After fixing the failure, only the failed/blocked path is rebuilt; the
+# independent branch (ok.txt, ok2.txt) succeeded before and its inputs are
+# unchanged, so it is reused from the cache and not re-run.
+[[builds]]
+
+args = ["fix", "dependent2.txt", "ok2.txt"]
+output = """\
+touch fix.marker
+echo content > flaky.txt
+test -e fix.marker
+echo dep > dependent.txt
+echo dep2 > dependent2.txt
+"""
+
+# Everything is up-to-date now.
+[[builds]]
+
+args = ["dependent2.txt", "ok2.txt"]
+output = ""
+error = "'dependent2.txt ok2.txt': nothing to be done"
+
+# Leave the test directory clean.
+[[builds]]
+
+args = ["cleanup"]
+output = "rm -f fix.marker flaky.txt dependent.txt dependent2.txt ok.txt ok2.txt"

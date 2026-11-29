@@ -65,10 +65,11 @@ func runTest(dir string, t *testing.T) {
 		buf := &bytes.Buffer{}
 		_, err := knit.Run(buf, b.Args, test.Flags)
 		if err != nil {
-			if err.Error() == b.Error {
-				continue
+			if err.Error() != b.Error {
+				t.Fatalf("%d: expected error '%s', got '%s'", i, b.Error, err.Error())
 			}
-			t.Fatalf("%d: %v", i, err)
+		} else if b.Error != "" {
+			t.Fatalf("%d: expected error '%s', got none", i, b.Error)
 		}
 
 		expected := strings.TrimSpace(b.Output)

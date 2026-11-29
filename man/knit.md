@@ -61,7 +61,14 @@ header: Knit Manual
 
   `--keep-going`
 
-:    Keep going even if recipes fail.
+:    Keep going even if recipes fail. A failed target is removed and is not
+     recorded in the build cache, and every target that depends on it
+     (directly or transitively) is skipped, but independent targets are still
+     built. When the build finishes, knit reports the targets that failed and
+     the targets that were skipped because of those failures, and exits with
+     a non-zero status. Re-running knit after fixing the failure only
+     rebuilds the failed and skipped targets; successful targets whose inputs
+     are unchanged are reused.
 
   `-q, --quiet`
 

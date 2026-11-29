@@ -42,6 +42,21 @@ type node struct {
 	memoUpdate [2]UpdateReason
 }
 
+// The build status of a node that has finished executing.
+type nodeStatus int
+
+const (
+	// the node has not finished executing yet
+	statusPending nodeStatus = iota
+	// the node executed successfully (or was already up-to-date)
+	statusSucceeded
+	// the node's recipe failed
+	statusFailed
+	// the node was not built because one of its prerequisites failed or was
+	// itself blocked
+	statusBlocked
+)
+
 type info struct {
 	outputs  map[string]*file
 	rule     *DirectRule
@@ -58,6 +73,7 @@ type info struct {
 	cond   *sync.Cond
 	done   bool
 	queued bool
+	status nodeStatus
 
 	// for meta rules
 	meta    bool
@@ -74,19 +90,25 @@ func (n *node) wait() {
 	n.cond.L.Unlock()
 }
 
-// Set this node's status to done, and signal all threads waiting on the
-// condition variable. This function runs when a node completes execution,
-// either by finishing normally or with an error.
-func (n *node) setDoneOrErr() bool {
+// Set this node's status to done with the given build status, and signal all
+// threads waiting on the condition variable. This function runs when a node
+// completes execution, either by finishing normally, with an error, or by
+// being blocked because a prerequisite failed.
+func (n *node) setStatus(s nodeStatus) bool {
 	n.cond.L.Lock()
 	ret := n.done
+	n.status = s
 	n.done = true
 	n.cond.Broadcast()
 	n.cond.L.Unlock()
 	return ret
 }
 
-// This function is run when the node completes execution without error.
+// This function is run when the node completes execution without error. It
+// records the node's recipe and inputs in the database so that future builds
+// can determine whether the node is up-to-date, and marks the node as
+// succeeded. Nodes that fail or are blocked must not call this function:
+// their partial results must not be recorded as a successful build.
 func (n *node) setDone(db *Database, noexec, hash bool) bool {
 	if !noexec {
 		if hash {
@@ -112,7 +134,7 @@ func (n *node) setDone(db *Database, noexec, hash bool) bool {
 			}
 		}
 	}
-	return n.setDoneOrErr()
+	return n.setStatus(statusSucceeded)
 }
 
 // A file on the system. The updated field indicates that the file should be

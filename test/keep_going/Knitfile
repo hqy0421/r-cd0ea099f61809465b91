@@ -1,0 +1,26 @@
+return b{
+$ flaky.txt:
+    echo content > $output
+    test -e fix.marker
+
+$ dependent.txt: flaky.txt
+    echo dep > $output
+
+$ dependent2.txt: dependent.txt
+    echo dep2 > $output
+
+$ ok.txt:
+    echo ok > $output
+
+$ ok2.txt: ok.txt
+    echo ok2 > $output
+
+$ fix:VB:
+    touch fix.marker
+
+$ unfix:VB:
+    rm -f fix.marker
+
+$ cleanup:VB:
+    rm -f fix.marker flaky.txt dependent.txt dependent2.txt ok.txt ok2.txt
+}

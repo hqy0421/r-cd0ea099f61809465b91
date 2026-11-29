@@ -431,6 +431,15 @@ keepgoing = false
 shell = "sh"
 ```
 
+When `keepgoing` is enabled (`--keep-going`), a failed recipe does not stop
+the build. The failed target's partial outputs are removed and are not
+recorded in the build cache, and every target that depends on it (directly or
+transitively) is skipped, but independent targets are still built. At the end
+of the build, knit reports which targets failed and which were skipped, and
+exits with a non-zero status. Re-running after fixing the failure only
+rebuilds the failed and skipped targets; successful targets with unchanged
+inputs are reused.
+
 ## Sub-tools
 
 Running `knit [TARGET]` will create a build graph for the target. By default,

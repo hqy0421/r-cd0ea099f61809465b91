@@ -29,7 +29,7 @@ type InfoFn func(msg string)
 type Options struct {
 	NoExec       bool   // don't execute recipes
 	Shell        string // use shell for executing commands
-	AbortOnError bool   // stop if an error happens in a recipe
+	AbortOnError bool   // stop the entire build when a recipe fails (otherwise only dependents of the failed node are skipped)
 	BuildAll     bool   // build all rules even if they are up-to-date
 	Hash         bool   // use hashes to determine whether a file has been modified
 }
@@ -50,6 +50,12 @@ type Executor struct {
 	rebuilt atomic.Bool
 	err     error
 
+	// keep-going mode (!AbortOnError): errors for targets whose recipes
+	// failed, and names of targets that were not built because one of their
+	// prerequisites failed. Guarded by lock.
+	failures []error
+	blocked  []string
+
 	opts Options
 }
 
@@ -69,6 +75,30 @@ type command struct {
 	args   []string
 	recipe string
 	dir    string
+}
+
+// A BuildError is returned when a keep-going build finishes with one or more
+// failed targets. It reports the targets whose recipes failed directly, along
+// with the targets that were not built because one of their prerequisites
+// failed, so that the final result distinguishes failed, skipped, and
+// succeeded targets.
+type BuildError struct {
+	// Failures contains the errors for targets whose recipes failed.
+	Failures []error
+	// Blocked contains the names of targets that were not built because one
+	// of their prerequisites failed.
+	Blocked []string
+}
+
+func (e *BuildError) Error() string {
+	msgs := make([]string, 0, len(e.Failures)+1)
+	for _, err := range e.Failures {
+		msgs = append(msgs, err.Error())
+	}
+	if len(e.Blocked) > 0 {
+		msgs = append(msgs, fmt.Sprintf("not built due to failed prerequisites: %s", strings.Join(e.Blocked, ", ")))
+	}
+	return strings.Join(msgs, "\n")
 }
 
 // Exec runs all commands and returns true if something was rebuilt.
@@ -94,6 +124,13 @@ func (e *Executor) Exec(g *Graph) (bool, error) {
 
 	// no more jobs to send
 	close(e.jobs)
+
+	if len(e.failures) > 0 {
+		return e.rebuilt.Load(), &BuildError{
+			Failures: e.failures,
+			Blocked:  e.blocked,
+		}
+	}
 
 	return e.rebuilt.Load(), e.err
 }
@@ -124,6 +161,30 @@ func (e *Executor) execNode(n *node) {
 		// wait for all prereqs to finish
 		for _, p := range n.prereqs {
 			p.wait()
+		}
+
+		// If a prerequisite failed or was itself blocked, this node cannot be
+		// built: mark it as blocked so that the failure propagates to nodes
+		// that depend on it, without stopping independent parts of the
+		// graph. A blocked node is not recorded in the database, so it will
+		// be rebuilt once its prerequisites are fixed.
+		var blocker *node
+		for _, p := range n.prereqs {
+			if p.status == statusFailed || p.status == statusBlocked {
+				blocker = p
+				break
+			}
+		}
+		if blocker != nil {
+			e.lock.Lock()
+			if len(n.rule.recipe) != 0 && !e.opts.AbortOnError {
+				name := strings.Join(n.rule.targets, " ")
+				e.info(fmt.Sprintf("skipping '%s' due to failed prerequisite '%s'", name, strings.Join(blocker.rule.targets, " ")))
+				e.blocked = append(e.blocked, name)
+			}
+			n.setStatus(statusBlocked)
+			e.lock.Unlock()
+			return
 		}
 
 		e.lock.Lock()
@@ -179,7 +240,7 @@ func (e *Executor) runServer() {
 
 		if e.stopped.Load() {
 			e.lock.Lock()
-			n.setDoneOrErr()
+			n.setStatus(statusBlocked)
 			e.lock.Unlock()
 			continue
 		}
@@ -233,7 +294,10 @@ func (e *Executor) runServer() {
 				err := e.execCmd(c)
 				if err != nil {
 					execErr = fmt.Errorf("'%s': error during recipe: %w", strings.Join(n.rule.targets, " "), err)
-					if e.opts.AbortOnError && !n.rule.attrs.NonStop {
+					// A failed command fails the node, unless the rule is
+					// marked nonstop. Whether the failure stops the whole
+					// build or only this node's dependents is decided below.
+					if !n.rule.attrs.NonStop {
 						failed = true
 						break
 					}
@@ -245,6 +309,9 @@ func (e *Executor) runServer() {
 		e.lock.Lock()
 
 		if failed {
+			// Remove partial outputs and don't record the node in the
+			// database: a failed target must never be cached as a
+			// successful build.
 			if !n.rule.attrs.Virtual {
 				for _, t := range n.rule.targets {
 					e.info(fmt.Sprintf("removing '%s' due to failure", t))
@@ -254,9 +321,17 @@ func (e *Executor) runServer() {
 					}
 				}
 			}
-			e.stopped.Store(true)
-			e.err = execErr
-			n.setDoneOrErr()
+			if e.opts.AbortOnError {
+				// stop the entire build as soon as possible
+				e.stopped.Store(true)
+				e.err = execErr
+			} else {
+				// keep going: record the failure and keep building
+				// independent targets; this node's dependents are blocked
+				// when they observe its failed status.
+				e.failures = append(e.failures, execErr)
+			}
+			n.setStatus(statusFailed)
 		} else {
 			n.setDone(e.db, e.opts.NoExec, e.opts.Hash)
 		}
